@@ -1,5 +1,52 @@
 # Adaptive Image Synthesis System (AISS)
 
+# Adaptive Image Synthesis System (AISS) — Stage A
+
+This repository implements Stage A: a color-based photo mosaic builder.
+
+Quick start (Windows PowerShell) — recommended: use Conda
+
+1. Create and activate the recommended conda environment (preferred):
+
+```powershell
+conda env create -f environment.yml
+conda activate aiss-stage-a
+```
+
+If you don't use conda, a plain venv alternative is shown below.
+
+2. (Alternative) Create a virtual environment and install dependencies with pip:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+```
+
+2. Prepare your images:
+
+- Put small tile images in `data/tiles_raw/`.
+- Put a target image in `data/target/` or reference its path.
+
+3. Preprocess tiles (resize & compute mean colors):
+
+```powershell
+python -m src.preprocess --src data/tiles_raw --out data/tiles_preprocessed --size 64 --meta data/tiles_preprocessed/metadata.json
+```
+
+4. Build mosaic:
+
+```powershell
+python -m src.build_mosaic_color --target data/target/your_target.jpg --tiles data/tiles_preprocessed --meta data/tiles_preprocessed/metadata.json --tile_size 64 --blend 0.0
+```
+
+Outputs are saved to `outputs/`.
+
+Notes:
+
+- This stage uses mean RGB color matching with a KDTree.
+- For large target images, ensure your tile_size divides the target dimensions or the target will be cropped to a grid.
+
 ## Overview
 
 Adaptive Image Synthesis System (AISS) is a research-oriented framework designed to explore hierarchical approaches to image reconstruction and visual data composition.  

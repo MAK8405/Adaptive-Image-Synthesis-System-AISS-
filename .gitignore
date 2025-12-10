@@ -217,3 +217,6 @@ __marimo__/
 tiles_raw
 tiles_preprocessed
 data
+outputs
+environment.yml
+aiss
