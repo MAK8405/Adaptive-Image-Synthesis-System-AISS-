@@ -13,6 +13,7 @@ from typing import Iterable, List, Tuple
 
 from PIL import Image
 import numpy as np
+import cv2
 
 
 def list_image_files(
@@ -80,6 +81,19 @@ def mean_color(img: Image.Image) -> Tuple[float, float, float]:
         # shape (H,W,3)
         mean = arr.mean(axis=(0, 1))
         return float(mean[0]), float(mean[1]), float(mean[2])
+
+    def mean_lab(img: Image.Image) -> Tuple[float, float, float]:
+        """Return the mean LAB color of an image using OpenCV's LAB conversion.
+
+        مقدار میانگین رنگ در فضای LAB را برمی‌گرداند (L,a,b)
+        """
+        # Convert to uint8 RGB array (OpenCV expects BGR or RGB depending on flag)
+        arr = np.asarray(img).astype(np.uint8)
+        # OpenCV expects images in RGB when using COLOR_RGB2LAB
+        lab = cv2.cvtColor(arr, cv2.COLOR_RGB2LAB)
+        mean = lab.mean(axis=(0, 1))
+        return float(mean[0]), float(mean[1]), float(mean[2])
+
     # grayscale fallback
     m = float(arr.mean())
     return m, m, m

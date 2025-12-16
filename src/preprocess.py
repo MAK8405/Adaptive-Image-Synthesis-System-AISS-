@@ -13,11 +13,12 @@ from tqdm import tqdm
 
 from PIL import Image
 
-from utils import (
+from .utils import (
     list_image_files,
     load_image,
     resize_and_crop_square,
     mean_color,
+    mean_lab,
     save_image,
     save_json,
 )
@@ -44,7 +45,14 @@ def preprocess_tiles(
             out_path = os.path.join(out_dir, fname)
             save_image(img2, out_path)
             mc = mean_color(img2)
-            metadata.append({"filename": fname, "mean_color": [mc[0], mc[1], mc[2]]})
+            ml = mean_lab(img2)
+            metadata.append(
+                {
+                    "filename": fname,
+                    "mean_color": [mc[0], mc[1], mc[2]],
+                    "mean_lab": [ml[0], ml[1], ml[2]],
+                }
+            )
         except Exception as e:
             print(f"Failed to process {path}: {e}")
     if metadata_path:

@@ -19,7 +19,7 @@ from PIL import Image
 from tqdm import tqdm
 from scipy.spatial import KDTree
 
-from src.utils import list_image_files, load_image, load_json, save_image
+from .utils import list_image_files, load_image, load_json, save_image
 
 
 def load_tiles_and_colors(tiles_dir: str, metadata_path: str):
@@ -32,7 +32,15 @@ def load_tiles_and_colors(tiles_dir: str, metadata_path: str):
     paths = []
     for entry in meta:
         fname = entry["filename"]
-        mc = entry["mean_color"]
+        # prefer LAB mean color if available (better perceptual matching), fall back to RGB
+        mc = (
+            entry.get("mean_lab")
+            if entry.get("mean_lab") is not None
+            else entry.get("mean_color")
+        )
+        if mc is None:
+            # skip entries without color info
+            continue
         full = os.path.join(tiles_dir, fname)
         if os.path.exists(full):
             paths.append(full)
@@ -51,6 +59,7 @@ def build_mosaic(
     adaptive: bool = False,
     min_scale: float = 0.25,
     max_scale: float = 4.0,
+    num_scales: int = 6,
 ):
     if seed is not None:
         random.seed(seed)
@@ -87,14 +96,14 @@ def build_mosaic(
     else:
         # Adaptive tiling: choose tile sizes between min_scale*tile_size and max_scale*tile_size
         # according to color similarity (closer color -> larger tile)
-        # Build list of allowed sizes (ascending)
-        scales = [max_scale, max_scale / 2.0, 1.0, 0.5, min_scale]
+        # Build list of allowed sizes (geometric progression between min_scale and max_scale)
+        scales = np.geomspace(min_scale, max_scale, num_scales)
         allowed_sizes = []
         for s in scales:
-            sz = max(1, int(round(tile_size * s)))
+            sz = max(1, int(round(tile_size * float(s))))
             if sz not in allowed_sizes:
                 allowed_sizes.append(sz)
-        allowed_sizes = sorted(allowed_sizes)
+        allowed_sizes = sorted(allowed_sizes)  # ensures ascending order
 
         # Precompute max distance for normalization (distance in RGB space)
         max_dist = np.linalg.norm(np.array([255.0, 255.0, 255.0], dtype=np.float32))
@@ -108,6 +117,8 @@ def build_mosaic(
             return not occupied[py : py + sz, px : px + sz].any()
 
         pbar = tqdm(desc="Adaptive placement")
+        size_dist = {sz: 0 for sz in allowed_sizes}  # debug: count sizes used
+
         while True:
             # find next free pixel
             free = np.argwhere(~occupied)
@@ -124,27 +135,30 @@ def build_mosaic(
                 occupied[py, px] = True
                 continue
 
-            # compute mean color of the region at the full-fit size to estimate similarity
-            # use the largest fit size for initial similarity estimate
-            region_size_for_estimate = fit_sizes[-1]
-            region = target.crop(
-                (px, py, px + region_size_for_estimate, py + region_size_for_estimate)
-            )
+            # Compute similarity for the best-fit size and choose tile
+            largest_fit = fit_sizes[-1]
+            region = target.crop((px, py, px + largest_fit, py + largest_fit))
             region_arr = np.asarray(region).astype(np.float32)
             region_mean = region_arr.mean(axis=(0, 1))
             dist, idx = tree.query(region_mean)
-            # normalized similarity in [0,1] (1 = identical)
+
+            # normalized similarity in [0,1] (1 = identical, 0 = max RGB distance)
             sim = 1.0 - min(dist / max_dist, 1.0)
 
-            # map similarity to allowed size index (0..n-1)
-            size_index = int(sim * (len(allowed_sizes) - 1))
-            chosen_size = allowed_sizes[size_index]
+            # Map similarity to size: use POWER to make high similarity favor larger sizes strongly
+            # 0.0 -> min_scale, 1.0 -> max_scale
+            # using sim^2 exponent to make the curve favor larger sizes more aggressively
+            size_factor = sim**2.0  # aggressive: 0->0, 0.5->0.25, 1->1
+            target_size_idx = int(
+                np.clip(size_factor * len(fit_sizes), 0, len(fit_sizes) - 1)
+            )
+            target_size = fit_sizes[target_size_idx]
 
-            # ensure chosen_size fits; if not, reduce to next smaller allowed size that fits and is free
-            possible = [s for s in reversed(allowed_sizes) if s <= max_fit]
-            # reorder to try chosen_size first then smaller ones
-            if chosen_size in possible:
-                ordered = [chosen_size] + [s for s in possible if s != chosen_size]
+            # Try to place tile at target size; if occupied, try smaller sizes
+            possible = [s for s in reversed(fit_sizes) if s <= max_fit]
+            # Prioritize target_size, then fall back to smaller
+            if target_size in possible:
+                ordered = [target_size] + [s for s in possible if s != target_size]
             else:
                 ordered = possible
 
@@ -153,18 +167,16 @@ def build_mosaic(
                 # if area is occupied, try smaller
                 if not can_place(px, py, sz):
                     continue
-                # compute region mean for this size (more accurate)
-                region = target.crop((px, py, px + sz, py + sz))
-                region_arr = np.asarray(region).astype(np.float32)
-                region_mean = region_arr.mean(axis=(0, 1))
-                dist, idx = tree.query(region_mean)
-                tile_path = tile_paths[idx]
-                tile_img = load_image(tile_path).resize((sz, sz))
+                # paste tile at this size
+                tile_img = load_image(tile_paths[idx]).resize((sz, sz))
                 if blend and blend > 0.0:
-                    region_resized = region.resize((sz, sz))
+                    region_resized = target.crop((px, py, px + sz, py + sz)).resize(
+                        (sz, sz)
+                    )
                     tile_img = Image.blend(tile_img, region_resized, alpha=blend)
                 canvas.paste(tile_img, (px, py))
                 occupied[py : py + sz, px : px + sz] = True
+                size_dist[sz] += 1
                 placed = True
                 break
 
@@ -174,6 +186,11 @@ def build_mosaic(
 
             pbar.update(1)
         pbar.close()
+
+        # Print size distribution for debugging
+        print(f"\nSize distribution (adaptive):")
+        for sz in sorted(size_dist.keys()):
+            print(f"  Size {sz:3d}px: {size_dist[sz]:4d} tiles")
 
     if out_path is None:
         base = os.path.splitext(os.path.basename(target_path))[0]
@@ -213,6 +230,12 @@ def main():
         default=4.0,
         help="Maximum tile scale relative to --tile_size (default 4.0)",
     )
+    parser.add_argument(
+        "--num_scales",
+        type=int,
+        default=6,
+        help="Number of geometric scales between min_scale and max_scale (default 6)",
+    )
     parser.add_argument("--out", type=str, default=None, help="output path")
     parser.add_argument("--seed", type=int, default=42, help="random seed")
     args = parser.parse_args()
@@ -228,6 +251,7 @@ def main():
         args.adaptive,
         args.min_scale,
         args.max_scale,
+        args.num_scales,
     )
     print(f"Mosaic saved to {out}")
 
